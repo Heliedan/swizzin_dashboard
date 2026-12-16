@@ -4,7 +4,7 @@ The list comes from the swizzin-store helper (store-helper/ in this repository),
 root service: /etc/swizzin is readable by root only, and the panel runs as `swizzin`. The
 helper also runs the installations (`box install <app>` in a pseudo-terminal); this module
 relays them to the page over the Socket.IO namespace /store, one helper connection per tab.
-Admin only: the page, the token and the namespace check the admin's Basic login, the
+Admin only: the page, the token and the namespace check the admin's login (Basic, or its session cookie), the
 namespace also wants the page's token, and installing or taking control asks for the admin
 password again (counted with the other failed logins), unless swizzin.cfg says
 STORE_ASK_PASSWORD = False. Uninstalling always asks for it, and for the app's name typed in:
@@ -330,9 +330,10 @@ def register(app, socketio, htpasswd):
     authorized = set()
     app.extensions["store"] = {"links": links, "authorized": authorized}
 
-    def admin_basic(user):
-        auth = flask.request.authorization
-        return user == app.config["ADMIN_USER"] and auth is not None and auth.type == "basic"
+    def admin_login(user):
+        # The admin logged in with the panel's login: the Basic password, or a session it started (core/sessions.py).
+        # The only logins htpasswd.authenticate() accepts; a request with another scheme never gets here as a user.
+        return user is not None and user == app.config["ADMIN_USER"]
 
     def socket_path():
         return app.config.get("STORE_SOCKET", SOCKET)
@@ -344,7 +345,7 @@ def register(app, socketio, htpasswd):
     @bp.route("/apps")
     @htpasswd.required
     def catalogue(user):
-        if not admin_basic(user):
+        if not admin_login(user):
             flask.abort(403)
         error = None
         try:
@@ -371,7 +372,7 @@ def register(app, socketio, htpasswd):
     @htpasswd.required
     def token(user):
         """The page's key to the /store namespace. Another site cannot read it (same-origin policy)."""
-        if not admin_basic(user):
+        if not admin_login(user):
             flask.abort(403)
         response = flask.jsonify(token=nonce)
         response.headers["Cache-Control"] = "no-store"
@@ -414,7 +415,7 @@ def register(app, socketio, htpasswd):
         is_valid, user = htpasswd.authenticate()
         site = flask.request.headers.get("Sec-Fetch-Site")
         given = auth.get("token") if isinstance(auth, dict) else None
-        return bool(is_valid and admin_basic(user) and (site is None or site == "same-origin") and
+        return bool(is_valid and admin_login(user) and (site is None or site == "same-origin") and
                     isinstance(given, str) and given.isascii() and hmac.compare_digest(given, nonce))
 
     def accepted():

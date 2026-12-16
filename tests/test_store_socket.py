@@ -42,7 +42,9 @@ class StoreSocket(unittest.TestCase):
         self.helper = Helper(self.base, extra=fake_installers(self.base))
         swizzin.app.config["STORE_SOCKET"] = self.helper.path
         swizzin.htpasswd.failed_logins = FailedLogins(5, 600, 900)
-        self.client = swizzin.app.test_client()
+        # Without cookies: each request carries only what the test gives it, as before the sessions (a right
+        # password would hand out a session cookie, which tests/test_sessions_page.py tests).
+        self.client = swizzin.app.test_client(use_cookies=False)
         self.tabs = []
         self.pending = {}
         # pretend the dashboard's background threads already run: connecting must not start them
@@ -102,6 +104,29 @@ class StoreSocket(unittest.TestCase):
         self.assertFalse(self.tab(user="other", token=self.token()).is_connected("/store"))
         self.assertFalse(self.tab(headers={"Sec-Fetch-Site": "cross-site"}).is_connected("/store"))
         self.assertFalse(self.tab(headers={"Sec-Fetch-Site": "same-site"}).is_connected("/store"))
+
+    def test_the_admin_s_session_cookie_works_too(self):
+        """Once the password was typed, the session cookie alone opens the page's token and the namespace (Safari on an
+        iPad forgets the password when it sleeps); another account's session does not. Installing still asks for the
+        password (STORE_ASK_PASSWORD), whatever the login."""
+        browser = swizzin.app.test_client()  # keeps its cookies, as a browser does
+        self.assertIn("swizzin_session=", browser.get("/store/token", headers=auth("tester")).headers["Set-Cookie"])
+        r = browser.get("/store/token")
+        self.assertEqual(r.status_code, 200)
+        tab = swizzin.socketio.test_client(swizzin.app, namespace="/store", flask_test_client=browser,
+                                           auth={"token": r.get_json()["token"]})
+        self.tabs.append(tab)
+        self.assertTrue(tab.is_connected("/store"))
+        other = swizzin.app.test_client()
+        self.assertEqual(other.get("/store/token", headers=auth("other")).status_code, 403)
+        self.assertIsNone(other.get_cookie("swizzin_session"))  # no session from an answer that refuses
+        other.get("/stats/loadavg", headers=auth("other"))
+        self.assertIsNotNone(other.get_cookie("swizzin_session"))
+        self.assertEqual(other.get("/store/token").status_code, 403)
+        tab = swizzin.socketio.test_client(swizzin.app, namespace="/store", flask_test_client=other,
+                                           auth={"token": r.get_json()["token"]})
+        self.tabs.append(tab)
+        self.assertFalse(tab.is_connected("/store"))
 
     def test_malformed_authorization_is_refused(self):
         """An Authorization header that is not Basic must be refused, not make the connect handler fail

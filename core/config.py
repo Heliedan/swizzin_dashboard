@@ -23,6 +23,8 @@ class Config:
     SERVICE_LOGS = True  # the admin's Logs buttons of Service Info, in Overview (core/service_logs.py)
     SERVICE_LOGS_LINES = 100  # lines of the journal they show, 1 to 200
     SIGNIN_HISTORY_DAYS = 30  # the admin's Panel sign-ins, in Overview: days kept in signins.json, 0 = in memory only
+    SESSION_DAYS = 30  # a browser stays signed in by a cookie for these days (core/sessions.py), 0 = no session
+    SESSION_MAX = 20  # sessions per account at most: a new one pushes out the oldest
     TOP_PROCESSES = True  # Overview: the section Top processes of the Details (core/processes.py)
 
     NETWORK_INFO_CUTOFF = "YYYY-MM-DD"

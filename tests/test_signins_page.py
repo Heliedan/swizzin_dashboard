@@ -56,7 +56,9 @@ class PanelTest(unittest.TestCase):
                         mock.patch.object(swizzin.limiter, "enabled", False)):  # it caps anonymous requests
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.client = swizzin.app.test_client()
+        # Without cookies: each request carries only what the test gives it, as before the sessions (a right
+        # password would hand out a session cookie, which tests/test_sessions_page.py tests).
+        self.client = swizzin.app.test_client(use_cookies=False)
 
     def get(self, user="tester", password=None, client=ADMIN_AT, peer="127.0.0.1", path="/stats/loadavg"):
         """A dashboard request as the local nginx forwards it (peer 127.0.0.1 + X-Forwarded-For)."""
