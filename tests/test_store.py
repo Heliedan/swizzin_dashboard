@@ -147,6 +147,24 @@ class StorePage(unittest.TestCase):
         self.assertEqual(html.count('type="password"'), 1)  # uninstalling asks for it whatever the setting
         self.assertIn('id="store-remove-password"', html)
 
+    def test_with_the_session_alone_the_page_asks_for_the_password(self):
+        """STORE_ASK_PASSWORD = False spares a browser that sent the password, never one logged in with the session
+        cookie alone (core/sessions.py): its page shows the password fields, as the namespace asks for it."""
+        swizzin.app.config["STORE_ASK_PASSWORD"] = False
+        try:
+            browser = swizzin.app.test_client()  # keeps its cookies, as a browser does
+            html = browser.get("/apps", headers=auth("tester")).get_data(as_text=True)
+            self.assertIn('data-ask-password="no"', html)  # the password sent: as before
+            self.assertIsNotNone(browser.get_cookie("swizzin_session"))
+            r = browser.get("/apps")  # the cookie alone
+            self.assertEqual(r.status_code, 200)
+            html = r.get_data(as_text=True)
+            self.assertNotIn('data-ask-password="no"', html)
+            self.assertIn('id="store-confirm-password"', html)
+            self.assertIn('id="store-take-password"', html)
+        finally:
+            del swizzin.app.config["STORE_ASK_PASSWORD"]
+
     def test_other_users_are_refused(self):
         r, _ = self.page("other")
         self.assertEqual(r.status_code, 403)

@@ -4,7 +4,10 @@ in" in the README.
 
 The password stays: a session starts only after a request whose Basic login is right, and the answer to that request
 sets the cookie swizzin_session (Path=/, so that ruTorrent, served by the same site, gets it too; HttpOnly;
-SameSite=Lax; Secure when the request came in HTTPS; Max-Age: the days left). The cookie holds a random token
+SameSite=Strict, so that no other site makes the browser send it, not even with a link, such as one to ruTorrent's
+addtorrent.php with a magnet; Secure when the request came in HTTPS; Max-Age: the days left). When a request carries
+several cookies of that name (another app of the same site may set one), the first valid one counts, among the first
+few. The cookie holds a random token
 (secrets.token_urlsafe(32), 256 bits); the panel keeps only its SHA-256, with the account, when the session started and
 when it ends (SESSION_DAYS later, whatever is done meanwhile), and a check of the account's password: an HMAC, keyed
 with the token, of the account's hash in the htpasswd file. When the password changes, or the account goes, the
@@ -35,7 +38,7 @@ import time
 import flask
 
 from core import statefile
-from core.htpasswd import COOKIE  # swizzin_session
+from core.htpasswd import COOKIE, COOKIES_READ  # swizzin_session, and how many of them are read
 
 FILE = "sessions.json"  # in the panel's folder, next to swizzin.cfg
 DAYS, MAX_DAYS = 30, 365  # SESSION_DAYS: its default, and the most it may say
@@ -180,8 +183,9 @@ class Sessions:
         if not self.days:
             return
         flask.g.pop("session_for", None)  # a logout made with the password must not start a new session either
-        self.revoke(flask.request.cookies.get(COOKIE))
-        response.delete_cookie(COOKIE, path="/", secure=flask.request.is_secure, httponly=True, samesite="Lax")
+        for token in flask.request.cookies.getlist(COOKIE)[:COOKIES_READ]:  # the one in use, whichever it is
+            self.revoke(token)
+        response.delete_cookie(COOKIE, path="/", secure=flask.request.is_secure, httponly=True, samesite="Strict")
 
     # Under the lock.
     def _now(self):
@@ -270,7 +274,7 @@ def register(app, htpasswd):
         if made:
             token, seconds = made
             response.set_cookie(COOKIE, token, max_age=seconds, path="/", secure=flask.request.is_secure,
-                                httponly=True, samesite="Lax")
+                                httponly=True, samesite="Strict")
         return response
 
     if days:

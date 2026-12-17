@@ -4,12 +4,14 @@ The list comes from the swizzin-store helper (store-helper/ in this repository),
 root service: /etc/swizzin is readable by root only, and the panel runs as `swizzin`. The
 helper also runs the installations (`box install <app>` in a pseudo-terminal); this module
 relays them to the page over the Socket.IO namespace /store, one helper connection per tab.
-Admin only: the page, the token and the namespace check the admin's login (Basic, or its session cookie), the
-namespace also wants the page's token, and installing or taking control asks for the admin
-password again (counted with the other failed logins), unless swizzin.cfg says
-STORE_ASK_PASSWORD = False. Uninstalling always asks for it, and for the app's name typed in:
-the helper saves the app's settings first and removes only the apps it audited (see
-store-helper/removable.py); this module only words what the user is told.
+Admin only: the page, the token and the namespace check the admin's login (Basic, or its
+session cookie), the namespace also wants the page's token, and installing or taking control
+asks for the admin password again (counted with the other failed logins), unless swizzin.cfg
+says STORE_ASK_PASSWORD = False and the admin logged in with the password: logged in with the
+session cookie alone (core/sessions.py), the admin is always asked. Uninstalling always asks
+for it, and for the app's name typed in: the helper saves the app's settings first and removes
+only the apps it audited (see store-helper/removable.py); this module only words what the user
+is told.
 
 The App Store is optional and off by default: the page, its sidebar entry, its routes and its namespace exist only
 when swizzin.cfg says APP_STORE = True, which `heliedan.sh enable-store` writes when it installs the root service
@@ -328,7 +330,10 @@ def register(app, socketio, htpasswd):
     # sids whose connection the connect handler explicitly accepted: if that handler fails, python-socketio
     # keeps the connection open and would still deliver its events, so every handler checks this set
     authorized = set()
-    app.extensions["store"] = {"links": links, "authorized": authorized}
+    # sid -> (the admin's account, True when it connected with the session cookie alone): the events of a Socket.IO
+    # connection carry the request of its connect, and a reconnection is a new sid, checked again
+    logins = {}
+    app.extensions["store"] = {"links": links, "authorized": authorized, "logins": logins}
 
     def admin_login(user):
         # The admin logged in with the panel's login: the Basic password, or a session it started (core/sessions.py).
@@ -338,9 +343,16 @@ def register(app, socketio, htpasswd):
     def socket_path():
         return app.config.get("STORE_SOCKET", SOCKET)
 
-    def ask_password():
-        """Only an explicit False in swizzin.cfg turns it off: a typo or another value keeps asking."""
-        return app.config.get("STORE_ASK_PASSWORD") is not False
+    def ask_password(by_session):
+        """Only an explicit False in swizzin.cfg turns it off: a typo or another value keeps asking. An admin logged in
+        with the session cookie alone (core/sessions.py: g.login_by_session) is always asked, whatever swizzin.cfg
+        says: a cookie that lasts for days must never be enough to run box install as root."""
+        return by_session or app.config.get("STORE_ASK_PASSWORD") is not False
+
+    def by_session():
+        """For an event of the /store namespace: did its connection log in with the session cookie alone? A connection
+        this module does not know counts as one (asked)."""
+        return logins.get(flask.request.sid, (None, True))[1]
 
     @bp.route("/apps")
     @htpasswd.required
@@ -361,7 +373,8 @@ def register(app, socketio, htpasswd):
         response = flask.make_response(flask.render_template(
             "store/store.html", title="App Store", user=user, pages=util.generate_page_list(user),
             vendor=vendor, apps=shown, error=error, job=reply.get("job"), last=reply.get("last"),
-            ask_password=ask_password(), box_install=os.path.isfile(ALTDASH_LOCK)))
+            ask_password=ask_password(flask.g.get("login_by_session", False)),
+            box_install=os.path.isfile(ALTDASH_LOCK)))
         response.headers["Cache-Control"] = "no-store"
         # no other site may show this page in a frame and trick a click on Install or Uninstall
         response.headers["X-Frame-Options"] = "DENY"
@@ -412,11 +425,13 @@ def register(app, socketio, htpasswd):
             emit("helper", {"ok": False, "error": "unavailable"})
 
     def connect_allowed(auth):
+        """The admin's account when this connection may open, else None."""
         is_valid, user = htpasswd.authenticate()
         site = flask.request.headers.get("Sec-Fetch-Site")
         given = auth.get("token") if isinstance(auth, dict) else None
-        return bool(is_valid and admin_login(user) and (site is None or site == "same-origin") and
-                    isinstance(given, str) and given.isascii() and hmac.compare_digest(given, nonce))
+        allowed = bool(is_valid and admin_login(user) and (site is None or site == "same-origin") and
+                       isinstance(given, str) and given.isascii() and hmac.compare_digest(given, nonce))
+        return user if allowed else None
 
     def accepted():
         return flask.request.sid in authorized
@@ -424,17 +439,19 @@ def register(app, socketio, htpasswd):
     @socketio.on("connect", namespace="/store")
     def store_connect(auth=None):
         try:
-            allowed = connect_allowed(auth)
+            user = connect_allowed(auth)
         except Exception:  # fail closed: an error here must refuse the connection
             app.logger.exception("App Store: connection check failed")
-            allowed = False
-        if not allowed:
+            user = None
+        if user is None:
             return False
+        logins[flask.request.sid] = (user, bool(flask.g.get("login_by_session")))
         authorized.add(flask.request.sid)
 
     @socketio.on("disconnect", namespace="/store")
     def store_disconnect():
         authorized.discard(flask.request.sid)
+        logins.pop(flask.request.sid, None)
         current = links.pop(flask.request.sid, None)
         if current is not None:
             current.close()
@@ -444,7 +461,7 @@ def register(app, socketio, htpasswd):
         if not accepted():
             return
         msg = msg if isinstance(msg, dict) else {}
-        if ask_password() and not password_ok(msg.get("password")):
+        if ask_password(by_session()) and not password_ok(msg.get("password")):
             emit("helper", {"ok": False, "error": "password"})
             return
         relay({"op": "install", "app": msg.get("app"), "rows": msg.get("rows"), "cols": msg.get("cols")})
@@ -470,8 +487,8 @@ def register(app, socketio, htpasswd):
         if not isinstance(app_name, str) or not isinstance(confirm, str) or confirm.strip().lower() != app_name:
             emit("helper", {"ok": False, "error": "confirm-mismatch"})
             return
-        auth = flask.request.authorization
-        requester = "{} from {}".format(auth.username if auth else "?", client_address(flask.request.environ))
+        account = logins.get(flask.request.sid, ("?",))[0]  # the account, whether it logged in with Basic or a session
+        requester = "{} from {}".format(account, client_address(flask.request.environ))
         relay({"op": "remove", "app": app_name, "ticket": msg.get("ticket"), "confirm": confirm,
                "requester": requester, "rows": msg.get("rows"), "cols": msg.get("cols")})
 
@@ -484,7 +501,7 @@ def register(app, socketio, htpasswd):
         if isinstance(msg.get("control_key"), str):
             request["control_key"] = msg["control_key"]
         if msg.get("take"):
-            if ask_password() and not password_ok(msg.get("password")):
+            if ask_password(by_session()) and not password_ok(msg.get("password")):
                 emit("helper", {"ok": False, "error": "password"})
                 return
             request["take"] = True

@@ -18,6 +18,7 @@ from flask import request, Response, current_app, g, abort, make_response
 from passlib.apache import HtpasswdFile
 
 COOKIE = "swizzin_session"  # the cookie of a session (core/sessions.py)
+COOKIES_READ = 5  # cookies of that name read in one request, at most (another app of the same site may set one too)
 
 
 log = logging.getLogger(__name__)  # pylint: disable=invalid-name
@@ -213,19 +214,23 @@ class HtPasswdAuth:
             return abort(401)
 
     def session_user(self):
-        """The account of the session cookie of this request (core/sessions.py), or None: no sessions (SESSION_DAYS =
-        0), no cookie, or one that is not valid (unknown, ended, revoked, the password changed since). An invalid
-        cookie is never a failed login: nobody guesses a 256-bit token, and a browser keeps an ended one."""
+        """The account of the first valid session cookie of this request (core/sessions.py), or None: no sessions
+        (SESSION_DAYS = 0), no cookie, or none that is valid (unknown, ended, revoked, the password changed since). An
+        invalid cookie is never a failed login: nobody guesses a 256-bit token, and a browser keeps an ended one."""
         if self.sessions is None:
             return None
-        token = request.cookies.get(COOKIE)
-        if not token:
-            return None
-        try:
-            return self.sessions.user(token, self.users.get_hash)
-        except Exception:  # pylint: disable=broad-except
-            log.exception('Panel sessions: this cookie could not be checked')  # the password still works
-            return None
+        # The first valid one: another app of the same site may set a cookie of the same name, which comes first.
+        for token in request.cookies.getlist(COOKIE)[:COOKIES_READ]:
+            if not token:
+                continue
+            try:
+                user = self.sessions.user(token, self.users.get_hash)
+            except Exception:  # pylint: disable=broad-except
+                log.exception('Panel sessions: this cookie could not be checked')  # the password still works
+                return None
+            if user:
+                return user
+        return None
 
     def authenticate(self):
         """Authenticate user by any means and return either true or false.
@@ -255,6 +260,7 @@ class HtPasswdAuth:
             basic_auth = None
         session_user = self.session_user()
         if session_user and (not basic_auth or retry_after and basic_auth.username == session_user):
+            g.login_by_session = True  # no password checked in this request: the App Store asks for it again
             self.tell_signin_history(address, ['session', session_user], True)
             return (True, session_user)
         if retry_after:  # refused for now: the password is not even checked

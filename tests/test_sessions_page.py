@@ -36,8 +36,8 @@ with open(os.path.join(ROOT, "swizzin.cfg"), "w") as f:
     f.write(f"FLASK_HTPASSWD_PATH = '{HTPASSWD}'\nADMIN_USER = 'tester'\n")
 LEFT_BEFORE = os.path.exists(os.path.join(ROOT, "sessions.json"))  # a file of a panel run from this folder
 
-import flask  # noqa: E402
 import swizzin  # noqa: E402  (first: it runs eventlet.monkey_patch(), as when the panel runs)
+import flask  # noqa: E402
 from core import sessions, signins  # noqa: E402
 from core.htpasswd import FailedLogins, HtPasswdAuth  # noqa: E402
 
@@ -129,7 +129,7 @@ class TheCookie(PanelTest):
         self.assertGreaterEqual(len(token), 43)
         self.assertEqual(attributes["path"], "/")  # ruTorrent, at /rutorrent on the same site, gets it too
         self.assertIs(attributes["httponly"], True)
-        self.assertEqual(attributes["samesite"], "Lax")
+        self.assertEqual(attributes["samesite"], "Strict")  # no other site makes the browser send it, a link included
         self.assertEqual(attributes["max-age"], str(30 * DAY))
         self.assertIn("expires", attributes)
         self.assertNotIn("secure", attributes)  # plain HTTP: a Secure cookie would never come back
@@ -227,6 +227,36 @@ class Refused(PanelTest):
         self.assertEqual(self.get(cookie=token).status_code, 200)  # the session itself goes on
 
 
+class SeveralCookies(PanelTest):
+    """Another app of the same site may set a cookie of the same name: the first valid one counts."""
+
+    def send(self, *tokens, path="/stats/loadavg"):
+        cookie = "; ".join(f"{COOKIE}={t}" for t in tokens)
+        return self.client.get(path, headers={"Cookie": cookie, "X-Forwarded-For": CLIENT,
+                                              "X-Requested-With": "XMLHttpRequest"},
+                               environ_base={"REMOTE_ADDR": "127.0.0.1"})
+
+    def test_the_first_valid_one(self):
+        token = self.login()
+        self.assertEqual(self.send("planted-by-another-app", token).status_code, 200)
+        self.assertEqual(self.send(token, "planted").status_code, 200)
+        self.assertEqual(self.send("", "x", token).status_code, 200)
+        self.assertEqual(self.send(*[f"x{i}" for i in range(4)], token).status_code, 200)
+
+    def test_a_few_only_and_never_a_failure(self):
+        token = self.login()
+        with mock.patch.object(self.store, "user", wraps=self.store.user) as checked:
+            self.assertEqual(self.send(*[f"x{i}" for i in range(50)], token).status_code, 401)
+        self.assertEqual(checked.call_count, 5)  # what the limiter and authenticate() read: 5 at most each
+        self.assertEqual(self.limit.retry_after(CLIENT), 0)
+        self.assertEqual(self.failures(), [])
+
+    def test_the_logout_ends_the_one_in_use(self):
+        token = self.login()
+        self.assertEqual(self.send("planted", token, path="/logout").status_code, 200)
+        self.assertEqual(self.get(cookie=token).status_code, 401)
+
+
 class Blocked(PanelTest):
     """An address refused after too many failed logins: a session still gets in, the password is not checked."""
 
@@ -290,7 +320,7 @@ class ForNginx(PanelTest):
         r = self.check(user="tester", headers={"X-Forwarded-Proto": "https"})
         self.assertEqual(r.status_code, 204)
         token, attributes = set_cookies(r)[COOKIE]
-        self.assertEqual((attributes["path"], attributes["samesite"]), ("/", "Lax"))
+        self.assertEqual((attributes["path"], attributes["samesite"]), ("/", "Strict"))
         self.assertIs(attributes["secure"], True)
         self.assertEqual(self.check(cookie=token).status_code, 204)
         self.assertEqual(self.get(cookie=token).status_code, 200)  # the panel too
@@ -377,7 +407,7 @@ class Logout(PanelTest):
         value, attributes = set_cookies(r)[COOKIE]
         self.assertEqual(value, "")
         self.assertEqual(attributes["max-age"], "0")
-        self.assertEqual((attributes["path"], attributes["samesite"], attributes["httponly"]), ("/", "Lax", True))
+        self.assertEqual((attributes["path"], attributes["samesite"], attributes["httponly"]), ("/", "Strict", True))
         self.assertEqual(self.get(cookie=token).status_code, 401)  # revoked on the server: a copy of it is no use
         self.assertEqual(self.get(cookie=other).status_code, 200)
 
