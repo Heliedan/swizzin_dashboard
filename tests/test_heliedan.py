@@ -526,6 +526,13 @@ class Revert(HeliedanTest):
         remove_pieces(self.server)
         self.assert_reverted(*self.server.heliedan("revert"))
 
+    def test_no_session_is_left(self):
+        """The official panel knows nothing of the sessions (core/sessions.py): their file goes with the edition."""
+        sessions = os.path.join(self.server.panel, "sessions.json")
+        write(sessions, '{"version": 1, "sessions": {}}')
+        self.assert_reverted(*self.server.heliedan("revert"))
+        self.assertFalse(os.path.exists(sessions))
+
     @unittest.skipUnless(HAVE_SRC or SRC_REQUIRED, "no copy of Swizzin (set SWIZZIN_SRC)")
     def test_after_box_upgrade_panel(self):
         self.require_src()

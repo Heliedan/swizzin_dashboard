@@ -17,6 +17,9 @@ import time
 from flask import request, Response, current_app, g, abort, make_response
 from passlib.apache import HtpasswdFile
 
+COOKIE = "swizzin_session"  # the cookie of a session (core/sessions.py)
+COOKIES_READ = 5  # cookies of that name read in one request, at most (another app of the same site may set one too)
+
 
 log = logging.getLogger(__name__)  # pylint: disable=invalid-name
 
@@ -107,6 +110,7 @@ class HtPasswdAuth:
         self.users = HtpasswdFile()
         self.failed_logins = FailedLogins(0, 0, 0)
         self.signin_history = None  # told of each login checked, once core/signins.py sets it
+        self.sessions = None  # the sessions of core/sessions.py, once it sets them (never with SESSION_DAYS = 0)
         self.app = app
         if app is not None:
             self.init_app(app)
@@ -209,8 +213,38 @@ class HtPasswdAuth:
         else:
             return abort(401)
 
+    def session_user(self):
+        """The account of the first valid session cookie of this request (core/sessions.py), or None: no sessions
+        (SESSION_DAYS = 0), no cookie, or none that is valid (unknown, ended, revoked, the password changed since). An
+        invalid cookie is never a failed login: nobody guesses a 256-bit token, and a browser keeps an ended one."""
+        if self.sessions is None:
+            return None
+        # The first valid one: another app of the same site may set a cookie of the same name, which comes first.
+        for token in request.cookies.getlist(COOKIE)[:COOKIES_READ]:
+            if not token:
+                continue
+            try:
+                user = self.sessions.user(token, self.users.get_hash)
+            except Exception:  # pylint: disable=broad-except
+                log.exception('Panel sessions: this cookie could not be checked')  # the password still works
+                return None
+            if user:
+                return user
+        return None
+
     def authenticate(self):
         """Authenticate user by any means and return either true or false.
+
+        A valid session cookie (core/sessions.py) is a login, without the password. In this order:
+        - a valid session without a Basic login: accepted, even from an address refused after too many failed logins
+          (a 256-bit token is not a password being guessed);
+        - an address refused for now: only a valid session whose account is the one the Basic login names gets in, and
+          the password is not even checked;
+        - a Basic login: checked and counted exactly as without sessions, even with a valid cookie (the cookie never
+          makes a wrong password right, and the password may name another account). When it is right and the request
+          has no valid session of that account, the answer gets the cookie of a new one (g.session_for, set by
+          core/sessions.py after the request: never for a websocket, whose answer cannot carry it).
+        Each login accepted or checked is told to the history of sign-ins, a session like a password.
 
         Args:
 
@@ -219,16 +253,23 @@ class HtPasswdAuth:
         """
         address = client_address(request.environ)
         retry_after = self.failed_logins.retry_after(address)
+        basic_auth = request.authorization
+        # Werkzeug also parses other schemes ("token ...", "Bearer ..."): only Basic carries a password, and the
+        # panel has no other login (token logins were removed: broken since 2022, nothing could make a token)
+        if basic_auth and getattr(basic_auth, "type", "basic") != "basic":
+            basic_auth = None
+        session_user = self.session_user()
+        if session_user and (not basic_auth or retry_after and basic_auth.username == session_user):
+            g.login_by_session = True  # no password checked in this request: the App Store asks for it again
+            self.tell_signin_history(address, ['session', session_user], True)
+            return (True, session_user)
         if retry_after:  # refused for now: the password is not even checked
             g.login_retry_after = retry_after
             return (False, None)
-        basic_auth = request.authorization
         is_valid = False
         user = None
         credentials = None
-        # Werkzeug also parses other schemes ("token ...", "Bearer ..."): only Basic carries a password, and the
-        # panel has no other login (token logins were removed: broken since 2022, nothing could make a token)
-        if basic_auth and getattr(basic_auth, "type", "basic") == "basic":
+        if basic_auth:
             credentials = ['basic', basic_auth.username, basic_auth.password]
             is_valid, user = self.check_basic_auth(
                 basic_auth.username, basic_auth.password
@@ -237,10 +278,13 @@ class HtPasswdAuth:
             log.warning('Too many failed logins from %s: refused for %d minutes',
                         address, math.ceil(self.failed_logins.block_time / 60))
         self.tell_signin_history(address, credentials, is_valid)
+        if is_valid and self.sessions is not None and user != session_user:
+            g.session_for = user
         return (is_valid, user)
 
     def tell_signin_history(self, address, credentials, is_valid):
-        """Tell the history of sign-ins (core/signins.py), when there is one, of a login whose password was checked:
+        """Tell the history of sign-ins (core/signins.py), when there is one, of a login whose password was checked (or
+        of a valid session, as a right password: credentials ['session', account]):
         the account when it exists (an unknown name may be a password typed in the wrong box), the address, the result,
         and for how long this failure got the address refused. Never the password. Nothing for a request without
         credentials, or refused before its password was checked. It never changes the answer: a problem is logged."""

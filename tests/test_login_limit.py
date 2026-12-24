@@ -45,7 +45,9 @@ class LoginLimit(unittest.TestCase):
         self.clock = FakeClock()
         swizzin.htpasswd.failed_logins = FailedLogins(5, 600, 900)
         swizzin.htpasswd.failed_logins.clock = self.clock
-        self.client = swizzin.app.test_client()
+        # Without cookies: each request carries only what the test gives it, as before the sessions (a right
+        # password would hand out a session cookie, which tests/test_sessions_page.py tests).
+        self.client = swizzin.app.test_client(use_cookies=False)
 
     def get(self, password, client=CLIENT, peer="127.0.0.1", user="tester"):
         """A dashboard request as the local nginx forwards it (peer 127.0.0.1 + X-Forwarded-For)."""

@@ -66,7 +66,9 @@ class LayoutTest(unittest.TestCase):
                         mock.patch.object(swizzin.limiter, "enabled", False)):  # Flask-Limiter caps anonymous requests
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.client = swizzin.app.test_client()
+        # Without cookies: each request carries only what the test gives it, as before the sessions (a right
+        # password would hand out a session cookie, which tests/test_sessions_page.py tests).
+        self.client = swizzin.app.test_client(use_cookies=False)
 
     def choices(self):
         """The file of choices, {} when there is none."""

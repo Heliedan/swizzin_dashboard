@@ -39,6 +39,12 @@ socketio = SocketIO(app,  path='{}/socket.io'.format(app.config['URLBASE']), asy
 
 #Config rate limiting
 def check_authorization():
+    # nginx asks /auth/session before each request to ruTorrent (core/sessions.py): its failed logins are counted by
+    # the login protection, and a limit here would turn into errors 500 in ruTorrent.
+    if flask.request.endpoint == "sessions.check":
+        return True
+    if htpasswd.session_user():  # an open page that keeps its session cookie, without the password
+        return True
     if flask.request.authorization:
         try:
             authreq = flask.request.authorization.username 
@@ -81,6 +87,12 @@ try:  # Panel sign-ins, for the admin's Overview (core/signins.py, see the READM
 except Exception:
     signin_history, app.config["SIGNINS_CARD"] = None, False
     app.logger.exception("Panel sign-ins disabled: they could not be loaded")
+try:  # Sessions: a cookie keeps a browser signed in (core/sessions.py, see the README); else the password alone
+    from core import sessions
+    session_store = sessions.register(app, htpasswd)
+except Exception:
+    session_store, htpasswd.sessions = None, None
+    app.logger.exception("Panel sessions disabled: they could not be loaded")
 try:  # Top processes, in the Details of Overview (core/processes.py, see the README): a problem there must not stop it
     from core import processes
     processes.register(app, htpasswd)
@@ -489,11 +501,16 @@ def auth(user):
 @app.route('/logout')
 @htpasswd.required
 def logout(user):
-    return flask.render_template('logout.html')
+    response = flask.make_response(flask.render_template('logout.html'))
+    if htpasswd.sessions is not None:  # the session of this browser ends, and its cookie (core/sessions.py)
+        htpasswd.sessions.sign_out(response)
+    return response
 
 if __name__ == '__main__':
     if signin_history is not None:  # on disk once the panel serves: never when it is imported (the tests do)
         signin_history.keep_in(os.path.join(app.root_path, signins.FILE))
+    if session_store is not None:  # the same for the sessions: SESSION_DAYS = 0 removes their file
+        session_store.keep_in(os.path.join(app.root_path, sessions.FILE))
     socketio.run(app, host=app.config['HOST'], port=app.config['PORT'])
 
     #app.run(debug=True,host='0.0.0.0', port=8333)

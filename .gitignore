@@ -3,8 +3,10 @@
 __pycache__/
 *.pyc
 # The files the panel keeps next to swizzin.cfg (core/statefile.py): the layout chosen by each account
-# (core/layouts.py), the history of the disks and the panel's sign-ins (planned), and their files being written
+# (core/layouts.py), the history of the disks and the panel's sign-ins (planned), the sessions (core/sessions.py),
+# and their files being written
 /layouts.json
 /disk-history.json
 /signins.json
+/sessions.json
 /.*.tmp
